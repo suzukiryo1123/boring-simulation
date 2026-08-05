@@ -649,7 +649,7 @@ function HomePage({ onStart }: { onStart: () => void }) {
   return (
     <div className="app-shell">
       <style>{GLOBAL_CSS}</style>
-      <main className={`app-container${answerVisible ? " answer-open" : ""}`}>
+      <main className="app-container">
         <section className="home-grid">
           <div style={{ ...panelStyle, padding: 32, display: "grid", alignContent: "center" }}>
             <div
