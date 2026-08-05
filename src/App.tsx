@@ -20,10 +20,15 @@ const GLOBAL_CSS = `
   button { font: inherit; }
   .app-shell { min-height: 100vh; background: #f8fafc; padding: 24px; color: #0f172a; }
   .app-container { width: min(1440px, 100%); margin: 0 auto; display: grid; gap: 24px; }
+  .app-container.answer-open { width: min(1880px, 100%); }
   .game-layout { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(360px, 0.88fr); gap: 24px; align-items: start; }
+  .game-layout.answer-mode { grid-template-columns: minmax(390px, 0.92fr) minmax(340px, 0.72fr) minmax(470px, 1.08fr); }
   .game-layout > *, .right-column, .panel, .panel-body { min-width: 0; }
   .right-column { display: grid; gap: 24px; }
   .map-sticky { position: sticky; top: 16px; }
+  .right-column.answer-mode, .answer-column { position: sticky; top: 16px; max-height: calc(100vh - 32px); overflow-y: auto; overscroll-behavior: contain; padding-right: 4px; }
+  .answer-column { display: grid; gap: 18px; }
+  .share-status { color: #047857; font-size: 13px; font-weight: 700; min-height: 20px; }
   .sample-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 12px; width: 100%; }
   .sample-card { min-width: 0; overflow: hidden; }
   .answer-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
@@ -31,10 +36,16 @@ const GLOBAL_CSS = `
   .home-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
   .home-step { border: 1px solid #dbe4ee; background: #f8fafc; border-radius: 18px; padding: 16px; }
   .button-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  @media (max-width: 1380px) {
+    .game-layout.answer-mode { grid-template-columns: minmax(420px, 1fr) minmax(360px, 0.82fr); }
+    .answer-column { grid-column: 1 / -1; position: static; max-height: none; overflow: visible; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .right-column.answer-mode { position: sticky; }
+  }
   @media (max-width: 1060px) {
-    .game-layout, .home-grid { grid-template-columns: 1fr; }
-    .map-sticky { position: static; }
+    .game-layout, .game-layout.answer-mode, .home-grid { grid-template-columns: 1fr; }
+    .map-sticky, .right-column.answer-mode, .answer-column { position: static; max-height: none; overflow: visible; }
     .right-column { width: 100%; }
+    .answer-column { grid-template-columns: 1fr; }
   }
   @media (max-width: 760px) {
     .app-shell { padding: 12px; }
@@ -83,55 +94,99 @@ function clamp(v: number, min: number, max: number) {
   return Math.max(min, Math.min(max, v));
 }
 
-function rand(min: number, max: number) {
-  return Math.random() * (max - min) + min;
+type RandomSource = () => number;
+
+function createSeed() {
+  if (typeof crypto !== "undefined" && "getRandomValues" in crypto) {
+    const values = new Uint32Array(2);
+    crypto.getRandomValues(values);
+    return `${values[0].toString(36)}${values[1].toString(36)}`.slice(0, 12);
+  }
+  return `${Date.now().toString(36)}${Math.floor(Math.random() * 1e8).toString(36)}`;
 }
 
-function shuffle<T>(arr: readonly T[]) {
+function createSeededRandom(seed: string): RandomSource {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  let state = h >>> 0;
+  return () => {
+    state += 0x6d2b79f5;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function rand(min: number, max: number, random: RandomSource) {
+  return random() * (max - min) + min;
+}
+
+function shuffle<T>(arr: readonly T[], random: RandomSource) {
   const a = [...arr];
   for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
+    const j = Math.floor(random() * (i + 1));
     [a[i], a[j]] = [a[j], a[i]];
   }
   return a;
 }
 
-function generateScenario() {
-  const dipAxis = Math.random() < 0.5 ? "x" : "y";
-  const dipSign = Math.random() < 0.5 ? 1 : -1;
-  const dipStrength = rand(0.06, 0.16);
-  const fault = Math.random() < 0.75;
-  const faultX = rand(MAP_W * 0.35, MAP_W * 0.65);
-  const throwSize = fault ? rand(12, 28) * (Math.random() < 0.5 ? 1 : -1) : 0;
+function getSeedFromUrl() {
+  if (typeof window === "undefined") return null;
+  const value = new URL(window.location.href).searchParams.get("seed");
+  return value && /^[a-zA-Z0-9_-]{1,40}$/.test(value) ? value : null;
+}
+
+function writeSeedToUrl(seed: string) {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  url.searchParams.set("seed", seed);
+  window.history.replaceState(null, "", url);
+}
+
+const INITIAL_SEED = getSeedFromUrl() ?? createSeed();
+writeSeedToUrl(INITIAL_SEED);
+
+function generateScenario(seed: string) {
+  const random = createSeededRandom(seed);
+  const dipAxis = random() < 0.5 ? "x" : "y";
+  const dipSign = random() < 0.5 ? 1 : -1;
+  const dipStrength = rand(0.06, 0.16, random);
+  const fault = random() < 0.75;
+  const faultX = rand(MAP_W * 0.35, MAP_W * 0.65, random);
+  const throwSize = fault ? rand(12, 28, random) * (random() < 0.5 ? 1 : -1) : 0;
 
   const layerDepths = [
     0,
-    rand(8, 18),
-    rand(25, 40),
-    rand(45, 65),
-    rand(65, 85),
-    rand(85, 100),
+    rand(8, 18, random),
+    rand(25, 40, random),
+    rand(45, 65, random),
+    rand(65, 85, random),
+    rand(85, 100, random),
   ];
 
   const chosen = [
     LAYERS[0],
-    ...shuffle([LAYERS[1], LAYERS[2], LAYERS[3], LAYERS[4]]).slice(0, 4),
+    ...shuffle([LAYERS[1], LAYERS[2], LAYERS[3], LAYERS[4]], random).slice(0, 4),
     LAYERS[5],
   ];
 
   const hill1 = {
-    cx: rand(MAP_W * 0.2, MAP_W * 0.8),
-    cy: rand(MAP_H * 0.2, MAP_H * 0.8),
-    amp: rand(25, 55),
-    sx: rand(80, 140),
-    sy: rand(80, 140),
+    cx: rand(MAP_W * 0.2, MAP_W * 0.8, random),
+    cy: rand(MAP_H * 0.2, MAP_H * 0.8, random),
+    amp: rand(25, 55, random),
+    sx: rand(80, 140, random),
+    sy: rand(80, 140, random),
   };
   const hill2 = {
-    cx: rand(MAP_W * 0.15, MAP_W * 0.85),
-    cy: rand(MAP_H * 0.15, MAP_H * 0.85),
-    amp: rand(10, 35) * (Math.random() < 0.6 ? 1 : -1),
-    sx: rand(80, 160),
-    sy: rand(80, 160),
+    cx: rand(MAP_W * 0.15, MAP_W * 0.85, random),
+    cy: rand(MAP_H * 0.15, MAP_H * 0.85, random),
+    amp: rand(10, 35, random) * (random() < 0.6 ? 1 : -1),
+    sx: rand(80, 160, random),
+    sy: rand(80, 160, random),
   };
 
   function gaussian(
@@ -594,7 +649,7 @@ function HomePage({ onStart }: { onStart: () => void }) {
   return (
     <div className="app-shell">
       <style>{GLOBAL_CSS}</style>
-      <main className="app-container">
+      <main className={`app-container${answerVisible ? " answer-open" : ""}`}>
         <section className="home-grid">
           <div style={{ ...panelStyle, padding: 32, display: "grid", alignContent: "center" }}>
             <div
@@ -707,7 +762,9 @@ function FeatureRow({
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>("home");
-  const [scenario, setScenario] = useState(() => generateScenario());
+  const [seed, setSeed] = useState(INITIAL_SEED);
+  const [scenario, setScenario] = useState(() => generateScenario(INITIAL_SEED));
+  const [shareStatus, setShareStatus] = useState("");
   const [bores, setBores] = useState<Bore[]>([]);
   const [answerVisible, setAnswerVisible] = useState(false);
   const [dipGuess, setDipGuess] = useState<string>("");
@@ -727,7 +784,11 @@ export default function App() {
   const suppressTimerRef = useRef<number | null>(null);
 
   function resetGame() {
-    setScenario(generateScenario());
+    const nextSeed = createSeed();
+    setSeed(nextSeed);
+    writeSeedToUrl(nextSeed);
+    setScenario(generateScenario(nextSeed));
+    setShareStatus("");
     setBores([]);
     setAnswerVisible(false);
     setDipGuess("");
@@ -740,7 +801,6 @@ export default function App() {
   }
 
   function startGame() {
-    resetGame();
     setScreen("game");
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -836,6 +896,21 @@ export default function App() {
     };
   }, []);
 
+  async function shareCurrentProblem() {
+    writeSeedToUrl(seed);
+    const url = new URL(window.location.href);
+    url.searchParams.set("seed", seed);
+    const shareUrl = url.toString();
+
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setShareStatus("共有リンクをコピーしました。生徒に同じURLを配布してください。");
+    } catch {
+      window.prompt("このURLをコピーして生徒に配布してください。", shareUrl);
+      setShareStatus("共有用URLを表示しました。");
+    }
+  }
+
   function judge() {
     const dipOk = dipGuess === scenario.dipDirection;
     const faultAnswer = scenario.fault ? "ある" : "ない";
@@ -872,7 +947,7 @@ export default function App() {
   return (
     <div className="app-shell">
       <style>{GLOBAL_CSS}</style>
-      <main className="app-container">
+      <main className={`app-container${answerVisible ? " answer-open" : ""}`}>
         <section style={panelStyle}>
           <div
             style={{
@@ -910,11 +985,15 @@ export default function App() {
               <button type="button" onClick={resetGame} style={btnOutline}>
                 新しい問題
               </button>
+              <button type="button" onClick={shareCurrentProblem} style={btnPrimary}>
+                この問題を共有
+              </button>
+              <div className="share-status" role="status">{shareStatus}</div>
             </div>
           </div>
         </section>
 
-        <div className="game-layout">
+        <div className={`game-layout${answerVisible ? " answer-mode" : ""}`}>
           <div className="map-sticky" style={{ minWidth: 0 }}>
             <Panel title="地表マップ">
               <p style={{ margin: "0 0 14px", color: "#475569", fontSize: 14, lineHeight: 1.75 }}>
@@ -1155,7 +1234,7 @@ export default function App() {
             </Panel>
           </div>
 
-          <div className="right-column">
+          <div className={`right-column${answerVisible ? " answer-mode" : ""}`}>
             <Panel title="ボーリングサンプル">
               {bores.length === 0 ? (
                 <p style={{ color: "#64748b", fontSize: 14, lineHeight: 1.7 }}>
@@ -1372,30 +1451,31 @@ export default function App() {
               </div>
             </Panel>
           </div>
+
+          {answerVisible && (
+            <aside className="answer-column" aria-label="答えの断面図">
+              <SliceSection
+                scenario={scenario}
+                axis="y"
+                slicePos={sliceX}
+                bores={bores}
+                title={`縦の線で切った断面図（東西 ${Math.round(sliceX)}）`}
+                fromLabel="北"
+                toLabel="南"
+              />
+              <SliceSection
+                scenario={scenario}
+                axis="x"
+                slicePos={sliceY}
+                bores={bores}
+                title={`横の線で切った断面図（南北 ${Math.round(sliceY)}）`}
+                fromLabel="西"
+                toLabel="東"
+              />
+            </aside>
+          )}
         </div>
 
-        {answerVisible && (
-          <div className="answer-grid">
-            <SliceSection
-              scenario={scenario}
-              axis="y"
-              slicePos={sliceX}
-              bores={bores}
-              title={`縦の線で切った断面図（東西 ${Math.round(sliceX)}）`}
-              fromLabel="北"
-              toLabel="南"
-            />
-            <SliceSection
-              scenario={scenario}
-              axis="x"
-              slicePos={sliceY}
-              bores={bores}
-              title={`横の線で切った断面図（南北 ${Math.round(sliceY)}）`}
-              fromLabel="西"
-              toLabel="東"
-            />
-          </div>
-        )}
       </main>
     </div>
   );
