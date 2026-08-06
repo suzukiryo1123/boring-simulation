@@ -63,6 +63,8 @@ const LAYERS = [
   { key: "mud", name: "泥の層", color: "#7A6F68" },
   { key: "gravel", name: "れきの層", color: "#9B8F7A" },
   { key: "ash", name: "火山灰の層", color: "#C9C4D4" },
+  { key: "limestone", name: "石灰岩の層", color: "#A9C8D4" },
+  { key: "chert", name: "チャートの層", color: "#B36F68" },
   { key: "bedrock", name: "基盤岩", color: "#5B5E6B" },
 ] as const;
 
@@ -159,20 +161,45 @@ function generateScenario(seed: string) {
   const faultX = rand(MAP_W * 0.35, MAP_W * 0.65, random);
   const throwSize = fault ? rand(12, 28, random) * (random() < 0.5 ? 1 : -1) : 0;
 
-  const layerDepths = [
-    0,
-    rand(8, 18, random),
-    rand(25, 40, random),
-    rand(45, 65, random),
-    rand(65, 85, random),
-    rand(85, 100, random),
-  ];
-
-  const chosen = [
-    LAYERS[0],
-    ...shuffle([LAYERS[1], LAYERS[2], LAYERS[3], LAYERS[4]], random).slice(0, 4),
+  // 表土と基盤岩の間に入る地層は、問題ごとに4〜6層生成する。
+  // 石灰岩・チャートが出ない問題もあり、同じ種類の地層が
+  // 「砂 → れき → 砂」のように離れて再び現れる問題もある。
+  const depositCandidates: LayerDef[] = [
+    LAYERS[1],
+    LAYERS[2],
+    LAYERS[3],
+    LAYERS[4],
     LAYERS[5],
+    LAYERS[6],
   ];
+  const depositCount = 4 + Math.floor(random() * 3);
+  const deposits = shuffle(depositCandidates, random).slice(0, depositCount);
+
+  if (deposits.length >= 3 && random() < 0.42) {
+    const sourceIndex = Math.floor(random() * (deposits.length - 2));
+    const repeatIndex =
+      sourceIndex +
+      2 +
+      Math.floor(random() * (deposits.length - sourceIndex - 2));
+    deposits[repeatIndex] = deposits[sourceIndex];
+  }
+
+  const chosen: LayerDef[] = [LAYERS[0], ...deposits, LAYERS[7]];
+
+  // 地層数が変わっても、基盤岩の上面が概ね82〜94mになるように
+  // 各層の厚さを配分する。
+  const targetBedrockDepth = rand(82, 94, random);
+  const rawThicknesses = chosen.slice(0, -1).map((_, index) =>
+    index === 0 ? rand(6, 12, random) : rand(10, 22, random),
+  );
+  const rawTotal = rawThicknesses.reduce((sum, value) => sum + value, 0);
+  const layerDepths = [0];
+  let cumulativeDepth = 0;
+
+  for (const thickness of rawThicknesses) {
+    cumulativeDepth += (thickness / rawTotal) * targetBedrockDepth;
+    layerDepths.push(cumulativeDepth);
+  }
 
   const hill1 = {
     cx: rand(MAP_W * 0.2, MAP_W * 0.8, random),
@@ -577,7 +604,7 @@ function SliceSection({
             });
             return (
               <polygon
-                key={layer.key}
+                key={`${layer.key}-${idx}`}
                 points={[...pointsTop, ...pointsBottom].join(" ")}
                 fill={layer.color}
                 opacity="0.97"
